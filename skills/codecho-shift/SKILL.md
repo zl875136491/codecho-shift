@@ -1,27 +1,25 @@
 ---
 name: codecho-shift
-description: Work with a Codecho Shift project through the codecho-shift MCP tools or codecho shift CLI. Use when checking or changing a Shift binding, reading a bound project's rules and architecture decisions, updating shared project context, running a registered Shift operation, or handing a session to another agent.
+description: Read the rules and evidence for a Codecho Shift project, or continue and publish work across independent agents. Use when a workspace is bound to Shift or the user names a Shift project, work item, or handoff.
 ---
 
 # Codecho Shift
 
-Use Shift for shared context in a bound project. The host runs the MCP server as `codecho shift mcp`. Use the available `shift_*` tools first and the installed `codecho shift` CLI for missing tools or CLI-only operations. Use the current tool schemas and `codecho shift <subcommand> --help` for argument details.
+Use Shift's project scope and stable work item IDs. Agent session IDs belong to the host. They are optional provenance for a handoff.
 
-## Find the project before acting
+## Read once before acting
 
-1. Call `shift_get_context` with the absolute `work_dir` of the intended repository, or run `codecho shift status --workdir <path>` if MCP is unavailable. Confirm the returned project and repository match the task. A global MCP server can return the only known project even when the supplied directory is unbound. If the match is unclear, check the directory with `status --workdir` without `--project`.
-2. Once bound, read the relevant active rules, architecture decisions, and module check commands. Use `shift_get_infra` only when the task needs server or credential metadata. In projects with several repos or clones, use the target repo and its checks. An explicit `project` selects a project and can resolve to a different checkout if the supplied directory does not belong to it.
-3. If the directory is unbound and the task needs Shift, use `codecho shift list --json` to find candidates. Bind an existing project or initialize a new one only when the user has authorized that choice. Read [Operations](references/operations.md#binding-and-config) for the commands and their side effects. If the user elects to work outside Shift, continue without creating a binding. For a Worker session paused at `SHIFT_BINDING_REQUIRED`, resolve it through the offered binding flow.
+- Use the small Shift bootstrap already injected by Worker when it answers the task. Independent agents have no automatic injection. Make one `shift_search_context` call when you have a task to investigate. Send the absolute checkout directory as `work_dir` and batch the useful terms in `queries`. The response includes binding, all applicable hard rules, project evidence, and any requested handoff.
+- For a pure pickup, use `shift_bootstrap`. Pass the known `work_item_id` for its latest handoff or `handoff_id` for a particular snapshot. A single candidate is a suggestion. If several open tasks match, choose using the user's request or obtain the intended ID. Project-wide recency does not determine ownership.
+- With CLI only, use `codecho shift brief --workdir <path> --work-item <id>` or `codecho shift search --workdir <path> --work-item <id> 'first term' 'second term'`. Supply only `--project` for a project-wide view with no local checkout.
+- Follow the returned hard rules and consult the relevant formal ADRs and verification commands. Search hits have source and authority labels. Treat working notes and document excerpts as evidence. They can conflict with a formal decision.
+- A linked Git worktree can inherit its project's binding from a registered repository through its shared Git directory. For an unrelated unbound checkout, run `codecho shift list --json` when the task needs Shift. Bind or initialize only when the user authorizes that choice. An explicit project and an explicitly supplied checkout must agree.
 
-## Work and leave useful context
+## Share work for the next agent
 
-- Follow active project rules and decisions within the user's request. Honor `STRICT_BLOCK` even outside the Shift runner. If a requested change would replace an active decision, resolve the conflict before recording the new one with `deprecates_id`.
-- Record durable choices through `shift_record_decision` and standing user rules through `shift_add_rule`. Keep one-off instructions and unapproved proposals out of project records. Use the matching `codecho shift decision` or `codecho shift rule` command when MCP is unavailable.
-- Use `shift_upsert_step` for milestones on tracked work. Update the same `step_id` as the state changes and use the relevant session ID when known. Include verified results and blockers. Use `shift_refresh_profile` or `codecho shift scan --workdir <repo-root>` when the repo layout, engineering guidance, or check commands change.
-- Before a handoff, export the scoped project and session with `shift_handoff_export` or `codecho shift export --workdir <path> --session <id> --format prompt`. Include completed checks and the next action. For transferring execution, see [Operations](references/operations.md#handoff).
+1. Reuse the work item when continuing an existing task. To coordinate new work, create one with `shift_create_work_item` or `codecho shift work create '<title>' --workdir <path>`.
+2. At a handoff, use `shift_publish_handoff` or `codecho shift handoff publish --workdir <path> --file <json>`. Record verified accomplishments, unresolved working decisions, next steps, blockers, and checks with their actual status. Pass the latest handoff ID as `previous_id` on a successor, and re-read if a concurrent publication changed it. Share the work item or handoff ID.
+3. Check `checkout_comparison` before acting on another agent's handoff. The checkout report detects missing or different files and whether the current branch contains the recorded commit. A handoff carries metadata and evidence. Uncommitted changes require access to the producer's worktree or an authorized transfer.
+4. Close completed work with `shift_close_work_item` or `codecho shift work close <id>`. Keep formal rules and decisions separate using `shift_add_rule` or `shift_record_decision` when the user has made a durable decision. Refresh the registered project profile after meaningful changes to repo structure or checks.
 
-## Work with credentials or pipelines
-
-Confirm the project, checkout, and intended environment tag. Use Shift's guarded execution tools for commands that require stored credentials. An empty tag on a credentialed command can select credentials across tags. Keep credential values out of command text, logs, exports, and shared records. Read [Operations](references/operations.md#credentialed-commands-and-pipelines) before executing a credentialed command or registered pipeline.
-
-For a missing MCP tool or interrupted call, use [Operations](references/operations.md#diagnostics).
+For JSON examples, credentialed operations, or missing tools, read [Operations](references/operations.md).

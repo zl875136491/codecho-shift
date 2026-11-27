@@ -4,7 +4,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -37,7 +36,8 @@ type Scope struct {
 func IsTool(name string) bool {
 	base := ToolBaseName(name)
 	switch base {
-	case ToolShiftGetContext,
+	case ToolShiftBootstrap, ToolShiftSearchContext, ToolShiftCreateWork, ToolShiftPublish, ToolShiftCloseWork,
+		ToolShiftGetContext,
 		ToolShiftGetInfra,
 		ToolShiftUpsertInfra,
 		ToolShiftAddRule,
@@ -68,18 +68,10 @@ func ToolBaseName(name string) string {
 	return trimmed
 }
 
+// ToolDefinitions advertises the new read path. Legacy full-context and
+// session export calls remain routable for existing integrations.
 func ToolDefinitions() []map[string]any {
-	defs := []map[string]any{
-		{
-			"name":        ToolShiftGetContext,
-			"description": "获取当前 Shift 项目的完整精炼状态投影（活跃架构决议、有效规则、模块与检查命令、基础设施摘要、任务步进和最近修改文件）。",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"env_name": map[string]any{"type": "string", "description": "可选目标环境名 (dev/test/prod)"},
-				},
-			},
-		},
+	defs := append(workToolDefinitions(), []map[string]any{
 		{
 			"name":        ToolShiftGetInfra,
 			"description": "获取指定环境下注册的服务器资产清单、非敏感环境变量与可用加密凭证键名索引（绝不返回 INJECT_ONLY 明文凭证）。",
@@ -196,16 +188,6 @@ func ToolDefinitions() []map[string]any {
 			},
 		},
 		{
-			"name":        ToolShiftHandoffExport,
-			"description": "导出当前项目与会话的结构化交接班快照 (JSON)，用于主动交接至其他 CLI 驱动。",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"session_id": map[string]any{"type": "string"},
-				},
-			},
-		},
-		{
 			"name":        ToolShiftRefreshProfile,
 			"description": "重新扫描当前工作区的模块、技术栈、校验脚本与工程文档摘要，并更新 Shift 项目档案。",
 			"inputSchema": map[string]any{
@@ -213,7 +195,7 @@ func ToolDefinitions() []map[string]any {
 				"properties": map[string]any{},
 			},
 		},
-	}
+	}...)
 	for _, def := range defs {
 		schema, _ := def["inputSchema"].(map[string]any)
 		if schema == nil {
@@ -252,26 +234,34 @@ func ExecuteToolCall(ctx context.Context, st *store.Store, eng *shift.Engine, op
 		args = map[string]any{}
 	}
 
-	effectiveOpts := opts
-	pArg := strArg(args, "project", strArg(args, "project_shift_id", ""))
-	if pArg != "" {
-		effectiveOpts.ProjectShiftID = pArg
+	if opts.ProjectShiftID != "" && strArg(args, "project", strArg(args, "project_shift_id", "")) != "" {
+		pinned, pinErr := eng.ResolveScope(ctx, shift.ScopeRequest{Project: opts.ProjectShiftID})
+		requested, requestErr := eng.ResolveScope(ctx, shift.ScopeRequest{Project: requestScope(opts, args).Project})
+		if pinErr != nil || requestErr != nil || pinned.Project.ProjectShiftID != requested.Project.ProjectShiftID {
+			return "request does not match the project pinned to this MCP session", true
+		}
 	}
-	if wArg := strArg(args, "work_dir", ""); wArg != "" {
-		effectiveOpts.WorkDir = wArg
-		if pArg == "" {
-			effectiveOpts.ProjectShiftID = ""
+	if result, handled, err := executeWorkTool(ctx, eng, opts, args, rawArgs, base); handled {
+		if err != nil {
+			return err.Error(), true
 		}
-	} else if effectiveOpts.WorkDir == "" {
-		if cwdArg := strArg(args, "cwd", ""); cwdArg != "" {
-			effectiveOpts.WorkDir = cwdArg
+		raw, err := json.Marshal(result)
+		if err != nil {
+			return err.Error(), true
 		}
+		return string(raw), false
 	}
 
+	request := requestScope(opts, args)
+	if request.WorkDir == "" && request.Project == "" {
+		request.WorkDir = strArg(args, "cwd", "")
+	}
+	effectiveOpts := Scope{WorkDir: request.WorkDir, ProjectShiftID: request.Project, EnvName: request.EnvName, SessionID: opts.SessionID}
 	proj, resolvedTag, resolvedWorkDir, err := resolveScopedProject(ctx, st, eng, effectiveOpts)
 	if err != nil {
 		return err.Error(), true
 	}
+
 	if effectiveOpts.WorkDir == "" {
 		effectiveOpts.WorkDir = resolvedWorkDir
 	}
@@ -442,7 +432,11 @@ func ExecuteToolCall(ctx context.Context, st *store.Store, eng *shift.Engine, op
 		tagFilter := strArg(args, "tag", strArg(args, "env_name", resolvedTag))
 		command := strArg(args, "command", "")
 		cwd := strArg(args, "cwd", resolvedWorkDir)
-		res, runErr := shift.RunCommandWithEnv(ctx, st, proj.ProjectShiftID, tagFilter, command, cwd)
+		scope, err := eng.ResolveScope(ctx, shift.ScopeRequest{Project: proj.ProjectShiftID, WorkDir: cwd, EnvName: tagFilter})
+		if err != nil || scope.WorkDir == "" {
+			return "credentialed commands require a cwd bound to the selected project", true
+		}
+		res, runErr := shift.RunCommandWithEnv(ctx, st, proj.ProjectShiftID, scope.Tag, command, scope.WorkDir)
 		if runErr != nil {
 			return fmt.Sprintf("命令执行受阻或失败: %v\n输出:\n%s", runErr, res.Output), true
 		}
@@ -475,67 +469,24 @@ func ExecuteToolCall(ctx context.Context, st *store.Store, eng *shift.Engine, op
 }
 
 func resolveScopedProject(ctx context.Context, st *store.Store, eng *shift.Engine, opts Scope) (store.ShiftProject, string, string, error) {
-	tagFilter := strings.TrimSpace(opts.EnvName)
-	primaryWorkDir := func(projectID string) string {
-		if strings.TrimSpace(opts.WorkDir) != "" {
-			if bp, _, bound, _ := eng.ResolveBoundProject(ctx, opts.WorkDir); bound && bp.ProjectShiftID == projectID {
-				return opts.WorkDir
-			}
-		}
-		if repos, err := st.ListProjectRepos(ctx, projectID); err == nil && len(repos) > 0 {
-			return repos[0].Path
-		}
-		if bindings, err := st.ListShiftBindingsByProject(ctx, projectID); err == nil && len(bindings) > 0 {
-			return bindings[0].WorkDir
-		}
-		return ""
+	scope, err := eng.ResolveScope(ctx, shift.ScopeRequest{Project: opts.ProjectShiftID, WorkDir: opts.WorkDir, EnvName: opts.EnvName})
+	if err != nil {
+		return store.ShiftProject{}, "", "", err
 	}
-
-	if strings.TrimSpace(opts.ProjectShiftID) != "" {
-		p, ok, err := eng.LookupProject(ctx, opts.ProjectShiftID)
-		if err != nil {
+	// Maintenance tools that operate on the whole repo use the bound repository
+	// root. An explicitly selected project without a checkout can use its primary.
+	dir := scope.Repo.Path
+	if dir == "" {
+		dir = scope.WorkDir
+	}
+	if dir == "" {
+		if repos, err := st.ListProjectRepos(ctx, scope.Project.ProjectShiftID); err != nil {
 			return store.ShiftProject{}, "", "", err
-		}
-		if !ok {
-			return store.ShiftProject{}, "", "", fmt.Errorf("未找到指定的 Shift 项目 %q", opts.ProjectShiftID)
-		}
-		return p, tagFilter, primaryWorkDir(p.ProjectShiftID), nil
-	}
-	if strings.TrimSpace(opts.WorkDir) != "" {
-		p, repo, bound, err := eng.ResolveBoundProject(ctx, opts.WorkDir)
-		if err != nil {
-			return store.ShiftProject{}, "", "", err
-		}
-		if bound {
-			wd := repo.Path
-			if wd == "" {
-				wd = primaryWorkDir(p.ProjectShiftID)
-			}
-			return p, tagFilter, wd, nil
+		} else if len(repos) > 0 {
+			dir = repos[0].Path
 		}
 	}
-
-	// Dynamic fallback for global GUI MCP sessions started outside a bound workspace.
-	projects, err := st.ListShiftProjects(ctx)
-	if err == nil {
-		if len(projects) == 1 {
-			p := projects[0]
-			return p, tagFilter, primaryWorkDir(p.ProjectShiftID), nil
-		}
-		if len(projects) > 1 {
-			var lines []string
-			for _, p := range projects {
-				repos, _ := st.ListProjectRepos(ctx, p.ProjectShiftID)
-				dirs := make([]string, 0, len(repos))
-				for _, r := range repos {
-					dirs = append(dirs, r.Path)
-				}
-				lines = append(lines, fmt.Sprintf("- %s (%s) [repos: %s]", p.Name, p.ProjectShiftID, strings.Join(dirs, ", ")))
-			}
-			return store.ShiftProject{}, "", "", fmt.Errorf("当前未定位到工作区且本地存在多个 Shift 项目，请在工具参数中传入 `project` 或 `work_dir`：\n%s", strings.Join(lines, "\n"))
-		}
-	}
-	return store.ShiftProject{}, "", "", errors.New("当前目录及全局均尚未绑定任何 Shift 项目；请先运行 `codecho shift init` 或 `codecho shift bind <project>`")
+	return scope.Project, strings.TrimSpace(opts.EnvName), dir, nil
 }
 
 func formatProjectContextFallback(ctx context.Context, st *store.Store, proj store.ShiftProject, tagFilter string) string {

@@ -808,8 +808,7 @@ func (e *Engine) BuildProjectContextBrief(ctx context.Context, workDir, sessionI
 		b.WriteByte('\n')
 	}
 
-	b.WriteString("Shift MCP Tools Available: shift_get_context, shift_get_infra, shift_upsert_infra, shift_add_rule, shift_record_decision, shift_upsert_step, shift_get_pipeline, shift_run_pipeline, shift_run_with_env, shift_handoff_export, shift_refresh_profile.\n")
-	b.WriteString("请将用户口头提出的新规约立即用 shift_add_rule 固化，重要架构拍板用 shift_record_decision 记录，服务器/秘钥操作优先通过 shift_get_infra / shift_run_with_env / shift_run_pipeline 完成。\n")
+	b.WriteString("For scoped project evidence or a cross-agent handoff, use shift_search_context or shift_bootstrap. Record durable user-approved rules and decisions separately from working notes.\n")
 	b.WriteString("</CodawayShiftContext>")
 	return b.String()
 }

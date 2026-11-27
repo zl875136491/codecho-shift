@@ -5,7 +5,7 @@
 - Discover a directory's binding with `codecho shift status --workdir <path>`. Inspect an explicitly selected project with `--project <name-or-id>` and list candidates with `codecho shift list --json`.
 - Register a second clone or worktree with `codecho shift bind <name-or-id> --workdir <repo-root>`. To create a new project, use `codecho shift init --name <name> --workdir <repo-root>`.
 - Binding and initialization write `.codaway/shift_info.yaml` and can sync MCP registrations for enabled host drivers. Initialization and profile scans can initialize Git if missing. Use the intended repo root for scans. They can register discovered subrepos and update local Git excludes.
-- Use `codecho shift status --workdir <path>` or scoped MCP context to verify the result.
+- Use `codecho shift brief --workdir <path>` or `shift_bootstrap` to verify the result.
 
 ## Credentialed commands and pipelines
 
@@ -17,8 +17,28 @@
 
 ## Handoff
 
-- `shift_handoff_export` or `codecho shift export` can default to the latest project session. Supply the intended session ID when several sessions exist and confirm it belongs to the project. Review the brief before sharing it because it can contain conversation text, internal paths, and project details.
-- `codecho shift to <driver> --workdir <path> --session <id>` prepares a handoff brief. Add `--local` only when the user wants to start the target driver in this terminal.
+Use a stable work item rather than an agent session ID. From its bound
+checkout, the producer can publish the following body with
+`shift_publish_handoff` or `codecho shift handoff publish --workdir <path> --file <json>`.
+
+```json
+{
+  "work_item_id": "work_...",
+  "author": "claude",
+  "summary": "The agreement test covers the first two failure cases.",
+  "completed": ["Added the scoped fixture"],
+  "notes": ["The third case may need a separate code path."],
+  "next_steps": ["Add and exercise the third failure case"],
+  "evidence": ["tests/agreement_test.go"],
+  "verification": [{"command": "go test ./tests", "status": "passed"}]
+}
+```
+
+- For MCP, supply the absolute `work_dir` in the body. CLI uses its `--workdir` flag. The server records the Git checkout, branch, HEAD, and a bounded set of changed paths. Agent labels are self-reported.
+- Include `previous_id` after the first publication. A mismatch means another agent advanced the handoff, so read it again before publishing a successor.
+- Use the exact `handoff_id` to read a historical snapshot. If the checkout differs, obtain the correct worktree or commit before resuming. If the comparison is partial, review the evidence and Git state instead of assuming everything transferred.
+- Use `codecho shift export` for Worker session history. Legacy clients that already call `shift_handoff_export` can still use it. Review those exports before sharing because they can contain conversation excerpts.
+- `codecho shift to <driver> --workdir <path> --session <id>` prepares a Worker-specific session handoff. `--local` starts the target driver in this terminal.
 
 ## Diagnostics
 

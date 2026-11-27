@@ -36,6 +36,10 @@ func NewCommand(host Host) *cobra.Command {
 		Short: "Codaway Shift: cross-agent project context, repos, credentials, rules & session handoff",
 	}
 	cmd.AddCommand(
+		host.newShiftBrief(),
+		host.newShiftSearch(),
+		host.newShiftWork(),
+		host.newShiftHandoff(),
 		host.newShiftList(),
 		host.newShiftStatus(),
 		host.newShiftInit(),

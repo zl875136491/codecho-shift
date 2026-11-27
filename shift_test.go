@@ -43,6 +43,9 @@ func openTestStore(t *testing.T) *store.Store {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.EnsureWorkItems(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	return st
 }
 
