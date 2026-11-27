@@ -14,3 +14,8 @@ or the CPS wire protocol.
 The development checkout is a sibling of `codecho-worker`. Run
 `./scripts/check` here to check the module or run the Worker's check script
 to verify the integrated CLI, MCP, and session flows.
+
+The [Codecho Shift skill](skills/codecho-shift/SKILL.md) documents the agent
+workflow for a bound project. To install it in Codex, link or copy the
+`skills/codecho-shift` directory into `~/.agents/skills`, including its
+`references` directory.
