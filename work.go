@@ -359,3 +359,25 @@ func (e *Engine) Publish(ctx context.Context, req PublishRequest) (store.Handoff
 	saved.Checkout = visibleCheckout(saved.Checkout)
 	return saved, err
 }
+
+// CompareHandoffToCheckout loads handoffID inside projectID and, when compareWorkDir
+// is non-empty, compares its recorded snapshot against that local checkout.
+// Returned checkout metadata always omits internal hashes and staging digests.
+func (e *Engine) CompareHandoffToCheckout(ctx context.Context, projectID, handoffID, compareWorkDir string) (store.Handoff, *CheckoutComparison, error) {
+	if e == nil || e.store == nil {
+		return store.Handoff{}, nil, errors.New("shift: store unavailable")
+	}
+	h, err := e.store.Handoff(ctx, projectID, handoffID)
+	if err != nil {
+		return store.Handoff{}, nil, err
+	}
+	var comparison *CheckoutComparison
+	if dir := strings.TrimSpace(compareWorkDir); dir != "" {
+		canon := CanonicalWorkDir(dir)
+		current := checkoutAt(ctx, canon, "")
+		comp := compareCheckout(ctx, h.Checkout, current)
+		comparison = &comp
+	}
+	h.Checkout = visibleCheckout(h.Checkout)
+	return h, comparison, nil
+}

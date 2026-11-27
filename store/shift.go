@@ -1213,6 +1213,25 @@ func (s *Store) ListShiftRules(ctx context.Context, projectShiftID, tagFilter st
 	return out, rows.Err()
 }
 
+func (s *Store) GetShiftRule(ctx context.Context, projectShiftID, ruleID string) (ShiftRule, bool, error) {
+	var r ShiftRule
+	var activeInt int
+	var created int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, project_shift_id, tag, category, enforcement, trigger_pattern, rule_text, is_active, created_from_prompt, created_at
+		FROM shift_rules WHERE project_shift_id = ? AND id = ?`, projectShiftID, ruleID).
+		Scan(&r.ID, &r.ProjectShiftID, &r.Tag, &r.Category, &r.Enforcement, &r.TriggerPattern,
+			&r.RuleText, &activeInt, &r.CreatedFromPrompt, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ShiftRule{}, false, nil
+	}
+	if err != nil {
+		return ShiftRule{}, false, err
+	}
+	r.IsActive = activeInt != 0
+	r.CreatedAt = time.UnixMilli(created)
+	return r, true, nil
+}
+
 func (s *Store) DeactivateShiftRule(ctx context.Context, projectShiftID, ruleID string) error {
 	return s.SetShiftRuleActive(ctx, projectShiftID, ruleID, false)
 }
@@ -1296,6 +1315,22 @@ func (s *Store) ListShiftDecisions(ctx context.Context, projectShiftID string, a
 	return out, rows.Err()
 }
 
+func (s *Store) GetShiftDecision(ctx context.Context, projectShiftID, decisionID string) (ShiftDecision, bool, error) {
+	var d ShiftDecision
+	var created int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, project_shift_id, topic, choice, rationale, status, superseded_by, created_at
+		FROM shift_decisions WHERE project_shift_id = ? AND id = ?`, projectShiftID, decisionID).
+		Scan(&d.ID, &d.ProjectShiftID, &d.Topic, &d.Choice, &d.Rationale, &d.Status, &d.SupersededBy, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ShiftDecision{}, false, nil
+	}
+	if err != nil {
+		return ShiftDecision{}, false, err
+	}
+	d.CreatedAt = time.UnixMilli(created)
+	return d, true, nil
+}
+
 func (s *Store) UpsertShiftPipeline(ctx context.Context, p ShiftPipeline) (ShiftPipeline, error) {
 	if strings.TrimSpace(p.ProjectShiftID) == "" || strings.TrimSpace(p.Name) == "" {
 		return ShiftPipeline{}, errors.New("shift: project_shift_id and pipeline name are required")
@@ -1341,6 +1376,23 @@ func (s *Store) GetShiftPipeline(ctx context.Context, projectShiftID, idOrName s
 	err := s.db.QueryRowContext(ctx, `SELECT id, project_shift_id, tag, name, description, repo_id, server_name, pre_params_schema, ordered_steps, rollback_cmd, requires_approval
 		FROM shift_pipelines WHERE project_shift_id = ? AND (id = ? OR LOWER(name) = LOWER(?))`,
 		projectShiftID, strings.TrimSpace(idOrName), strings.TrimSpace(idOrName)).
+		Scan(&p.ID, &p.ProjectShiftID, &p.Tag, &p.Name, &p.Description, &p.RepoID, &p.ServerName, &p.PreParamsSchema, &p.OrderedSteps, &p.RollbackCmd, &reqInt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ShiftPipeline{}, false, nil
+	}
+	if err != nil {
+		return ShiftPipeline{}, false, err
+	}
+	p.RequiresApproval = reqInt != 0
+	return p, true, nil
+}
+
+func (s *Store) GetShiftPipelineByID(ctx context.Context, projectShiftID, pipelineID string) (ShiftPipeline, bool, error) {
+	var p ShiftPipeline
+	var reqInt int
+	err := s.db.QueryRowContext(ctx, `SELECT id, project_shift_id, tag, name, description, repo_id, server_name, pre_params_schema, ordered_steps, rollback_cmd, requires_approval
+		FROM shift_pipelines WHERE project_shift_id = ? AND id = ?`,
+		projectShiftID, strings.TrimSpace(pipelineID)).
 		Scan(&p.ID, &p.ProjectShiftID, &p.Tag, &p.Name, &p.Description, &p.RepoID, &p.ServerName, &p.PreParamsSchema, &p.OrderedSteps, &p.RollbackCmd, &reqInt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ShiftPipeline{}, false, nil
@@ -1432,6 +1484,36 @@ func (s *Store) ListShiftTaskNodes(ctx context.Context, projectShiftID, sessionI
 			FROM shift_task_nodes WHERE project_shift_id = ? ORDER BY updated_at DESC LIMIT ?`,
 			projectShiftID, limit)
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ShiftTaskNode
+	for rows.Next() {
+		var n ShiftTaskNode
+		var upd int64
+		if err := rows.Scan(&n.ID, &n.ProjectShiftID, &n.SessionID, &n.ParentID, &n.StepOrder, &n.Title, &n.Status,
+			&n.DriverUsed, &n.CommandSnippet, &n.Summary, &upd); err != nil {
+			return nil, err
+		}
+		n.UpdatedAt = time.UnixMilli(upd)
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// ListAllShiftTaskNodes returns legacy shift_task_nodes for projectShiftID (or all projects
+// when empty) in chronological updated_at ASC, step_order ASC, id ASC order.
+func (s *Store) ListAllShiftTaskNodes(ctx context.Context, projectShiftID string) ([]ShiftTaskNode, error) {
+	query := `SELECT id, project_shift_id, session_id, parent_id, step_order, title, status, driver_used, command_snippet, summary, updated_at
+		FROM shift_task_nodes`
+	var args []any
+	if strings.TrimSpace(projectShiftID) != "" {
+		query += ` WHERE project_shift_id = ?`
+		args = append(args, strings.TrimSpace(projectShiftID))
+	}
+	query += ` ORDER BY updated_at ASC, step_order ASC, id ASC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1760,4 +1842,50 @@ func (s *Store) ListShiftWorkLogs(ctx context.Context, projectShiftID, sessionID
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// WorkLogsPage lists attribution logs in deterministic created_at DESC, id DESC
+// keyset order using a limit+1 probe.
+func (s *Store) WorkLogsPage(ctx context.Context, projectShiftID string, limit int, afterCreatedAt int64, afterID string) ([]AgentWorkLog, bool, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	query := `SELECT id, project_shift_id, session_id, repo_id, repo_name, driver, event_type, summary, files_touched, detail, created_at
+		FROM agent_work_logs WHERE project_shift_id = ?`
+	args := []any{projectShiftID}
+	if afterID != "" {
+		query += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
+		args = append(args, afterCreatedAt, afterCreatedAt, afterID)
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	args = append(args, limit+1)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var out []AgentWorkLog
+	for rows.Next() {
+		var l AgentWorkLog
+		var drv, filesJSON string
+		var createdMs int64
+		if err := rows.Scan(&l.ID, &l.ProjectShiftID, &l.SessionID, &l.RepoID, &l.RepoName, &drv, &l.EventType, &l.Summary, &filesJSON, &l.Detail, &createdMs); err != nil {
+			return nil, false, err
+		}
+		l.Driver = drv
+		l.CreatedAt = time.UnixMilli(createdMs)
+		if strings.TrimSpace(filesJSON) != "" && filesJSON != "[]" {
+			_ = json.Unmarshal([]byte(filesJSON), &l.FilesTouched)
+		}
+		out = append(out, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
 }

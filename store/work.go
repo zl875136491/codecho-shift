@@ -275,3 +275,120 @@ func (s *Store) PublishHandoff(ctx context.Context, projectID string, h Handoff)
 	}
 	return h, nil
 }
+
+// WorkItemsPage lists work items for projectID in deterministic created_at DESC, id DESC
+// keyset order using a limit+1 probe.
+func (s *Store) WorkItemsPage(ctx context.Context, projectID, status string, limit int, afterCreatedAt int64, afterID string) ([]WorkItem, bool, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	query := `SELECT ` + workColumns + ` FROM shift_work_items WHERE project_id=?`
+	args := []any{projectID}
+	if status != "" {
+		query += ` AND status=?`
+		args = append(args, status)
+	}
+	if afterID != "" {
+		query += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
+		args = append(args, afterCreatedAt, afterCreatedAt, afterID)
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	args = append(args, limit+1)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var result []WorkItem
+	for rows.Next() {
+		w, err := scanWorkItem(rows)
+		if err != nil {
+			return nil, false, err
+		}
+		result = append(result, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := len(result) > limit
+	if hasMore {
+		result = result[:limit]
+	}
+	return result, hasMore, nil
+}
+
+// HandoffsPage lists handoffs for one work item within projectID in deterministic
+// created_at DESC, id DESC keyset order using a limit+1 probe.
+func (s *Store) HandoffsPage(ctx context.Context, projectID, workItemID string, limit int, afterPublishedAt int64, afterID string) ([]Handoff, bool, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	query := `SELECT h.payload FROM shift_handoffs h
+		JOIN shift_work_items w ON w.id=h.work_item_id
+		WHERE w.project_id=? AND w.id=?`
+	args := []any{projectID, workItemID}
+	if afterID != "" {
+		query += ` AND (h.created_at < ? OR (h.created_at = ? AND h.id < ?))`
+		args = append(args, afterPublishedAt, afterPublishedAt, afterID)
+	}
+	query += ` ORDER BY h.created_at DESC, h.id DESC LIMIT ?`
+	args = append(args, limit+1)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var result []Handoff
+	for rows.Next() {
+		h, err := scanHandoff(rows)
+		if err != nil {
+			return nil, false, err
+		}
+		result = append(result, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := len(result) > limit
+	if hasMore {
+		result = result[:limit]
+	}
+	return result, hasMore, nil
+}
+
+// InsertMigratedWorkItemAndHandoff idempotently writes a converted legacy work item
+// and its initial handoff snapshot while preserving original timestamps.
+func (s *Store) InsertMigratedWorkItemAndHandoff(ctx context.Context, w WorkItem, h Handoff) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM shift_work_items WHERE id=?`, w.ID).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists > 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO shift_work_items (`+workColumns+`) VALUES (?,?,?,?,?,?,?,?,?)`,
+		w.ID, w.ProjectID, w.RepoID, w.RepoFamily, w.Title, w.Objective, w.Status,
+		w.CreatedAt.UTC().UnixMilli(), w.UpdatedAt.UTC().UnixMilli()); err != nil {
+		return false, err
+	}
+	payload, err := json.Marshal(h)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO shift_handoffs(id,work_item_id,previous_id,payload,created_at) VALUES (?,?,?,?,?)`,
+		h.ID, w.ID, h.PreviousID, payload, h.PublishedAt.UTC().UnixMilli()); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}

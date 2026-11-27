@@ -40,6 +40,7 @@ func NewCommand(host Host) *cobra.Command {
 		host.newShiftSearch(),
 		host.newShiftWork(),
 		host.newShiftHandoff(),
+		host.newShiftMigrate(),
 		host.newShiftList(),
 		host.newShiftStatus(),
 		host.newShiftInit(),

@@ -18,6 +18,9 @@ const (
 	// ShiftMCPServerName is the registered MCP server identifier in external AI GUIs and CLIs.
 	ShiftMCPServerName = "codecho-shift"
 
+	// LegacyShiftMCPServerName is the pre-rename server identifier cleaned up on sync.
+	LegacyShiftMCPServerName = "codaway-shift"
+
 	codexMarkerStart = "# >>> codecho-shift mcp >>>"
 	codexMarkerEnd   = "# <<< codecho-shift mcp <<<"
 )
@@ -215,10 +218,13 @@ func syncJSONMCPServerFile(path, rootKey, serverName string, entry map[string]an
 		if !ok {
 			return "skipped", nil
 		}
-		if _, present := servers[serverName]; !present {
+		_, present := servers[serverName]
+		_, legacyPresent := servers[LegacyShiftMCPServerName]
+		if !present && !legacyPresent {
 			return "skipped", nil
 		}
 		delete(servers, serverName)
+		delete(servers, LegacyShiftMCPServerName)
 		if err := writeJSONObjectPreservingMode(path, root); err != nil {
 			return "error", err
 		}
@@ -247,9 +253,11 @@ func syncJSONMCPServerFile(path, rootKey, serverName string, entry map[string]an
 		servers = map[string]any{}
 	}
 
-	if cur, exists := servers[serverName].(map[string]any); exists && reflect.DeepEqual(cur, entry) {
+	_, hasLegacy := servers[LegacyShiftMCPServerName]
+	if cur, exists := servers[serverName].(map[string]any); exists && reflect.DeepEqual(cur, entry) && !hasLegacy {
 		return "installed", nil
 	}
+	delete(servers, LegacyShiftMCPServerName)
 	servers[serverName] = entry
 	root[rootKey] = servers
 
@@ -348,26 +356,38 @@ func stripCodexShiftBlock(src string) (string, bool) {
 	if strings.TrimSpace(src) == "" {
 		return "", false
 	}
+	const legacyMarkerStart = "# >>> codaway-shift mcp >>>"
+	const legacyMarkerEnd = "# <<< codaway-shift mcp <<<"
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	var out []string
 	inMarkerBlock := false
+	markerEnd := ""
 	inBareSection := false
 	changed := false
 
 	for _, line := range lines {
 		trim := strings.TrimSpace(line)
-		if trim == codexMarkerStart {
+		if trim == codexMarkerStart || trim == legacyMarkerStart {
 			inMarkerBlock = true
+			if trim == codexMarkerStart {
+				markerEnd = codexMarkerEnd
+			} else {
+				markerEnd = legacyMarkerEnd
+			}
 			changed = true
 			continue
 		}
 		if inMarkerBlock {
-			if trim == codexMarkerEnd {
+			if trim == markerEnd {
 				inMarkerBlock = false
+				markerEnd = ""
 			}
 			continue
 		}
-		if trim == "[mcp_servers."+ShiftMCPServerName+"]" || trim == `[mcp_servers."`+ShiftMCPServerName+`"]` {
+		if trim == "[mcp_servers."+ShiftMCPServerName+"]" ||
+			trim == `[mcp_servers."`+ShiftMCPServerName+`"]` ||
+			trim == "[mcp_servers."+LegacyShiftMCPServerName+"]" ||
+			trim == `[mcp_servers."`+LegacyShiftMCPServerName+`"]` {
 			inBareSection = true
 			changed = true
 			continue
@@ -386,6 +406,80 @@ func stripCodexShiftBlock(src string) (string, bool) {
 		result += "\n"
 	}
 	return result, changed
+}
+
+// SyncAntigravityMCPCache removes stale pre-rename Antigravity MCP cache directories
+// (codaway-shift / codaway) and refreshes the cached tool schema JSON files for
+// codecho-shift when Antigravity data directories exist under the host GUI home.
+func SyncAntigravityMCPCache(defs []map[string]any, enabled bool) error {
+	home, ok := ResolveHostGUIHome()
+	if !ok {
+		return nil
+	}
+	var errs []error
+	for _, appDir := range []string{
+		filepath.Join(home, ".gemini", "antigravity"),
+		filepath.Join(home, ".gemini", "antigravity-cli"),
+	} {
+		st, err := os.Stat(appDir)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		mcpRoot := filepath.Join(appDir, "mcp")
+		for _, legacy := range []string{LegacyShiftMCPServerName, "codaway"} {
+			_ = os.RemoveAll(filepath.Join(mcpRoot, legacy))
+		}
+		targetDir := filepath.Join(mcpRoot, ShiftMCPServerName)
+		if !enabled {
+			_ = os.RemoveAll(targetDir)
+			continue
+		}
+		if len(defs) == 0 {
+			continue
+		}
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		wantFiles := make(map[string]bool, len(defs))
+		for _, def := range defs {
+			name, _ := def["name"].(string)
+			name = strings.TrimSpace(name)
+			if name == "" || strings.ContainsAny(name, `/\`) {
+				continue
+			}
+			fileName := name + ".json"
+			wantFiles[fileName] = true
+			payload := map[string]any{
+				"name":        name,
+				"description": def["description"],
+				"parameters":  def["inputSchema"],
+			}
+			raw, mErr := json.Marshal(payload)
+			if mErr != nil {
+				errs = append(errs, mErr)
+				continue
+			}
+			dst := filepath.Join(targetDir, fileName)
+			if existing, rErr := os.ReadFile(dst); rErr == nil && string(existing) == string(raw) {
+				continue
+			}
+			if wErr := writeFileAtomic(dst, raw, 0o644); wErr != nil {
+				errs = append(errs, wErr)
+			}
+		}
+		if entries, rErr := os.ReadDir(targetDir); rErr == nil {
+			for _, ent := range entries {
+				if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+					continue
+				}
+				if !wantFiles[ent.Name()] {
+					_ = os.Remove(filepath.Join(targetDir, ent.Name()))
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
