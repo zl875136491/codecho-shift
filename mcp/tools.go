@@ -62,6 +62,10 @@ func ToolBaseName(name string) string {
 		"mcp_codecho_",
 		"codecho-shift.",
 		"codecho.",
+		"codecho-shift:",
+		"codecho:",
+		"codecho-shift/",
+		"codecho/",
 	} {
 		trimmed = strings.TrimPrefix(trimmed, prefix)
 	}

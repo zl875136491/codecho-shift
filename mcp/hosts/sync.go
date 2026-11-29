@@ -173,21 +173,30 @@ func Sync(enabled map[string]bool) ([]HostSyncResult, error) {
 		results = append(results, res)
 	}
 
-	// Sync Codex TOML config.
-	codexPath := filepath.Join(home, ".codex", "config.toml")
-	codexAction, err := syncCodexTOMLMCP(codexPath, bin, enabled["CODEX"])
-	codexRes := HostSyncResult{
-		Driver: "CODEX",
-		Target: "Codex",
-		Path:   codexPath,
-		Action: codexAction,
+	// Sync TOML-based CLI MCP configs (Codex & Grok Build).
+	tomlTargets := []struct {
+		driver string
+		target string
+		path   string
+	}{
+		{driver: "CODEX", target: "Codex", path: filepath.Join(home, ".codex", "config.toml")},
+		{driver: "GROK_BUILD", target: "Grok Build", path: filepath.Join(home, ".grok", "config.toml")},
 	}
-	if err != nil {
-		codexRes.Action = "error"
-		codexRes.Detail = err.Error()
-		errs = append(errs, fmt.Errorf("Codex (%s): %w", codexPath, err))
+	for _, tt := range tomlTargets {
+		action, err := syncTOMLMCP(tt.path, bin, enabled[tt.driver])
+		res := HostSyncResult{
+			Driver: tt.driver,
+			Target: tt.target,
+			Path:   tt.path,
+			Action: action,
+		}
+		if err != nil {
+			res.Action = "error"
+			res.Detail = err.Error()
+			errs = append(errs, fmt.Errorf("%s (%s): %w", tt.target, tt.path, err))
+		}
+		results = append(results, res)
 	}
-	results = append(results, codexRes)
 
 	return results, errors.Join(errs...)
 }
@@ -298,7 +307,7 @@ func writeJSONObjectPreservingMode(path string, root map[string]any) error {
 	return writeFileAtomic(path, out, mode)
 }
 
-func syncCodexTOMLMCP(path, bin string, enabled bool) (string, error) {
+func syncTOMLMCP(path, bin string, enabled bool) (string, error) {
 	raw, readErr := os.ReadFile(path)
 	fileExists := readErr == nil
 	if readErr != nil && !os.IsNotExist(readErr) {
