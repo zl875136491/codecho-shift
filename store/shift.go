@@ -515,6 +515,9 @@ func (s *Store) MigrateV12(tx *sql.Tx) error {
 	if _, err := tx.Exec(`DROP TABLE IF EXISTS shift_environments; DROP TABLE IF EXISTS workspaces;`); err != nil {
 		return err
 	}
+	if err := ensureSkillsTx(tx); err != nil {
+		return err
+	}
 	return nil
 }
 

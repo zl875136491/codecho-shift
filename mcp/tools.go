@@ -23,6 +23,9 @@ const (
 	ToolShiftRunWithEnv     = "shift_run_with_env"
 	ToolShiftHandoffExport  = "shift_handoff_export"
 	ToolShiftRefreshProfile = "shift_refresh_profile"
+	ToolShiftListSkills     = "shift_list_skills"
+	ToolShiftUpsertSkill    = "shift_upsert_skill"
+	ToolShiftDeleteSkill    = "shift_delete_skill"
 )
 
 // Scope selects a project and session for a Shift tool call.
@@ -47,7 +50,10 @@ func IsTool(name string) bool {
 		ToolShiftRunPipeline,
 		ToolShiftRunWithEnv,
 		ToolShiftHandoffExport,
-		ToolShiftRefreshProfile:
+		ToolShiftRefreshProfile,
+		ToolShiftListSkills,
+		ToolShiftUpsertSkill,
+		ToolShiftDeleteSkill:
 		return true
 	}
 	return false
@@ -197,6 +203,48 @@ func ToolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
+			},
+		},
+		{
+			"name":        ToolShiftListSkills,
+			"description": "查询当前 Shift 项目的 Skill（支持按关键字、标签、状态过滤，或传入 skill_id 查看完整指令正文）。",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"skill_id": map[string]any{"type": "string", "description": "可选：精确 Skill ID 或名称，返回单条完整 Skill"},
+					"query":    map[string]any{"type": "string", "description": "可选：关键字检索"},
+					"tag":      map[string]any{"type": "string", "description": "可选：按标签过滤"},
+					"status":   map[string]any{"type": "string", "enum": []string{"active", "inactive", "all"}, "description": "状态过滤，默认 active"},
+				},
+			},
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+		{
+			"name":        ToolShiftUpsertSkill,
+			"description": "在当前 Shift 项目中新增或修改可复用的 Skill（包含名称、触发条件、说明与完整正文）。",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"skill_id":        map[string]any{"type": "string", "description": "可选：更新指定 Skill ID"},
+					"name":            map[string]any{"type": "string", "description": "Skill 名称"},
+					"description":     map[string]any{"type": "string", "description": "一句话简要说明"},
+					"content":         map[string]any{"type": "string", "description": "Skill 完整指令正文或检查清单"},
+					"trigger_pattern": map[string]any{"type": "string", "description": "可选：触发条件或适用场景"},
+					"tag":             map[string]any{"type": "string", "description": "可选：主分类标签（如 ios、go、deploy）"},
+					"tags":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：附加关键字标签列表"},
+					"active":          map[string]any{"type": "boolean", "description": "可选：是否启用，默认 true"},
+				},
+			},
+		},
+		{
+			"name":        ToolShiftDeleteSkill,
+			"description": "从当前 Shift 项目删除指定 Skill（按 ID 或名称匹配）。",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"skill_id": map[string]any{"type": "string", "description": "要删除的 Skill ID 或名称"},
+				},
+				"required": []string{"skill_id"},
 			},
 		},
 	}...)
@@ -467,6 +515,95 @@ func ExecuteToolCall(ctx context.Context, st *store.Store, eng *shift.Engine, op
 		}
 		return fmt.Sprintf("已重新扫描项目 %s，发现 %d 个模块。\n%s", updated.Name, len(prof.Modules), marshalPretty(prof)), false
 
+	case ToolShiftListSkills:
+		if skillID := strArg(args, "skill_id", ""); skillID != "" {
+			sk, found, err := st.GetShiftSkill(ctx, proj.ProjectShiftID, skillID)
+			if err != nil {
+				return err.Error(), true
+			}
+			if !found {
+				return fmt.Sprintf("项目 %s 下未找到 Skill %q", proj.Name, skillID), true
+			}
+			return marshalPretty(sk), false
+		}
+		status := strings.ToLower(strArg(args, "status", "active"))
+		if status == "all" {
+			status = ""
+		}
+		items, err := st.QueryShiftSkills(ctx, proj.ProjectShiftID, store.ShiftSkillQuery{
+			Tag:    strArg(args, "tag", ""),
+			Status: status,
+			Query:  strArg(args, "query", ""),
+		})
+		if err != nil {
+			return err.Error(), true
+		}
+		return marshalPretty(map[string]any{
+			"project": proj.Name,
+			"count":   len(items),
+			"skills":  items,
+		}), false
+
+	case ToolShiftUpsertSkill:
+		sk := store.ShiftSkill{
+			ID:             strArg(args, "skill_id", ""),
+			ProjectShiftID: proj.ProjectShiftID,
+			Tag:            strArg(args, "tag", ""),
+			Name:           strArg(args, "name", ""),
+			Description:    strArg(args, "description", ""),
+			Content:        strArg(args, "content", ""),
+			TriggerPattern: strArg(args, "trigger_pattern", ""),
+			Tags:           strSliceArg(args, "tags"),
+			Source:         "mcp",
+			IsActive:       true,
+		}
+		if sk.ID != "" {
+			if existing, found, err := st.GetShiftSkillByID(ctx, proj.ProjectShiftID, sk.ID); err != nil {
+				return err.Error(), true
+			} else if found {
+				if _, ok := args["name"]; !ok {
+					sk.Name = existing.Name
+				}
+				if _, ok := args["description"]; !ok {
+					sk.Description = existing.Description
+				}
+				if _, ok := args["content"]; !ok {
+					sk.Content = existing.Content
+				}
+				if _, ok := args["trigger_pattern"]; !ok {
+					sk.TriggerPattern = existing.TriggerPattern
+				}
+				if _, ok := args["tag"]; !ok {
+					sk.Tag = existing.Tag
+				}
+				if _, ok := args["tags"]; !ok {
+					sk.Tags = existing.Tags
+				}
+				sk.IsActive = existing.IsActive
+			}
+		}
+		if active, ok := args["active"].(bool); ok {
+			sk.IsActive = active
+		}
+		if sk.Name == "" {
+			return "name 不能为空", true
+		}
+		saved, err := st.UpsertShiftSkill(ctx, sk)
+		if err != nil {
+			return err.Error(), true
+		}
+		return marshalPretty(saved), false
+
+	case ToolShiftDeleteSkill:
+		skillID := strArg(args, "skill_id", "")
+		if skillID == "" {
+			return "skill_id 不能为空", true
+		}
+		if err := st.DeleteShiftSkill(ctx, proj.ProjectShiftID, skillID); err != nil {
+			return err.Error(), true
+		}
+		return fmt.Sprintf("已删除 Skill %s", skillID), false
+
 	default:
 		return fmt.Sprintf("未知 Shift MCP 工具: %s", rawName), true
 	}
@@ -513,6 +650,20 @@ func strArg(args map[string]any, key, def string) string {
 		return strings.TrimSpace(v)
 	}
 	return def
+}
+
+func strSliceArg(args map[string]any, key string) []string {
+	raw, ok := args[key].([]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	for _, item := range raw {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
 }
 
 func intArg(args map[string]any, key string, def int) int {

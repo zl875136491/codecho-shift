@@ -35,7 +35,7 @@ type SearchResult struct {
 
 var contextIndexes searchindex.Cache
 
-var searchKinds = []string{"repository", "module", "document", "rule", "decision", "pipeline", "server", "work_item", "handoff", "capability"}
+var searchKinds = []string{"repository", "module", "document", "rule", "decision", "pipeline", "server", "skill", "work_item", "handoff", "capability"}
 
 func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResult, error) {
 	if len(req.Queries) > 8 || len(req.Intent) > 600 || len(req.Kinds) > len(searchKinds) {
@@ -250,6 +250,15 @@ func (e *Engine) searchEntries(ctx context.Context, scope ProjectScope, current 
 		add("pipeline", p.ID, "observed", p.Name, fmt.Sprintf("%s; tag=%s; approval=%t", p.Description, p.Tag, p.RequiresApproval),
 			"shift:pipeline:"+p.ID, p.ServerName+" pipeline 流水线 部署", related...)
 	}
+	skills, err := e.store.ListShiftSkills(ctx, id, "", true)
+	if err != nil {
+		return nil, err
+	}
+	for _, sk := range skills {
+		body := strings.TrimSpace(strings.Join([]string{sk.Description, sk.TriggerPattern, sk.Content}, "\n"))
+		add("skill", sk.ID, "policy", sk.Name, body, "shift:skill:"+sk.ID,
+			sk.Tag+" "+strings.Join(sk.Tags, " ")+" "+sk.TriggerPattern+" skill 技能")
+	}
 	work, err := e.store.ListWorkItems(ctx, id, false, 1000)
 	if err != nil {
 		return nil, err
@@ -296,6 +305,9 @@ var capabilities = []capability{
 	{"shift_upsert_infra", "Register or update a project's server metadata.", "codecho shift server add", "基础设施 服务器 资产"},
 	{"shift_upsert_step", "Upsert a Worker session progress step by step_id. Use a work item and handoff for cross-agent task continuity.", "", "任务会话 步骤 进度"},
 	{"shift_run_with_env", "Use scoped credentials for an authorized command; rule checks apply. No general CLI equivalent.", "", "凭据 密钥 命令"},
+	{"shift_list_skills", "List, search, or fetch full content of Shift project skills.", "codecho shift skill list", "skill 技能 检索"},
+	{"shift_upsert_skill", "Create or update a reusable Shift project skill.", "codecho shift skill add", "skill 技能 新增 修改"},
+	{"shift_delete_skill", "Delete a Shift project skill by ID or name.", "codecho shift skill delete", "skill 技能 删除"},
 	{"shift_refresh_profile", "Refresh module and repository facts after layout changes.", "codecho shift scan", "扫描 模块 验证"},
 }
 

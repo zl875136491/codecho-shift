@@ -116,6 +116,15 @@ type RuleExcerpt struct {
 	Pattern  string `json:"trigger_pattern,omitempty"`
 }
 
+type SkillExcerpt struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Tag            string   `json:"tag,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	Description    string   `json:"description,omitempty"`
+	TriggerPattern string   `json:"trigger_pattern,omitempty"`
+}
+
 type WorkCandidate struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
@@ -127,6 +136,7 @@ type Bootstrap struct {
 	Tag         string                 `json:"tag,omitempty"`
 	Checkout    store.CheckoutSnapshot `json:"checkout,omitempty"`
 	HardRules   []RuleExcerpt          `json:"hard_rules"`
+	Skills      []SkillExcerpt         `json:"skills,omitempty"`
 	Modules     []ModuleProfile        `json:"modules,omitempty"`
 	Selection   string                 `json:"selection"`
 	Candidates  []WorkCandidate        `json:"candidates,omitempty"`
@@ -162,6 +172,18 @@ func (e *Engine) bootstrap(ctx context.Context, scope ProjectScope, workID, hand
 		}
 	}
 	view.Modules = bootstrapModules(scope)
+	if skills, skErr := e.store.ListShiftSkills(ctx, projectID, "", true); skErr == nil {
+		for _, sk := range skills {
+			view.Skills = append(view.Skills, SkillExcerpt{
+				ID:             sk.ID,
+				Name:           sk.Name,
+				Tag:            sk.Tag,
+				Tags:           sk.Tags,
+				Description:    sk.Description,
+				TriggerPattern: sk.TriggerPattern,
+			})
+		}
+	}
 	var selected store.Handoff
 	if handoffID != "" {
 		selected, err = e.store.Handoff(ctx, projectID, handoffID)

@@ -42,7 +42,7 @@ func workToolDefinitions() []map[string]any {
 	search := readProps()
 	search["intent"] = text("Task goal or question.")
 	search["queries"] = list("Batch of up to eight keywords, questions, paths, or symbols.")
-	search["kinds"] = list("Optional filters: repository, module, document, rule, decision, pipeline, server, work_item, handoff, capability.")
+	search["kinds"] = list("Optional filters: repository, module, document, rule, decision, pipeline, server, skill, work_item, handoff, capability.")
 	search["max_results"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 20}
 	search["budget_bytes"] = map[string]any{"type": "integer", "description": "Compact JSON byte budget for evidence (excludes bootstrap and hard rules)."}
 	return []map[string]any{

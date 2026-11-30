@@ -54,6 +54,7 @@ func NewCommand(host Host) *cobra.Command {
 		host.newShiftRule(),
 		host.newShiftDecision(),
 		host.newShiftPipeline(),
+		host.newShiftSkill(),
 	)
 	return cmd
 }

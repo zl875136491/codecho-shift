@@ -56,6 +56,12 @@ func renderBootstrap(view shift.Bootstrap) string {
 	for _, m := range view.Modules {
 		fmt.Fprintf(&b, "Module %s: %s\n", m.RelPath, strings.Join(m.CheckCommands, "; "))
 	}
+	for _, sk := range view.Skills {
+		fmt.Fprintf(&b, "Skill %s (%s): %s\n", sk.Name, sk.ID, strings.TrimSpace(sk.Description))
+		if sk.TriggerPattern != "" {
+			fmt.Fprintf(&b, "  trigger: %s\n", sk.TriggerPattern)
+		}
+	}
 	for _, candidate := range view.Candidates {
 		fmt.Fprintf(&b, "Open work candidate %s: %s\n", candidate.ID, candidate.Title)
 	}
